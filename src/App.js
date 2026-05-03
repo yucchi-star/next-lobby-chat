@@ -1,14 +1,11 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { db, auth, provider } from "./firebase";
 import {
   collection,
   addDoc,
   onSnapshot,
   query,
-  orderBy,
-  doc,
-  setDoc,
-  deleteDoc
+  orderBy
 } from "firebase/firestore";
 
 import {
@@ -19,232 +16,144 @@ import {
 
 function App() {
   const [user, setUser] = useState(null);
-  const [guestName, setGuestName] = useState(localStorage.getItem("guestName") || "");
-  const [text, setText] = useState("");
-  const [room, setRoom] = useState("ロビー");
+
+  // 共通
+  const [tab, setTab] = useState("chat");
+
+  // チャット
+  const [chatText, setChatText] = useState("");
+  const [messages, setMessages] = useState([]);
+
+  // 投稿
+  const [postText, setPostText] = useState("");
   const [posts, setPosts] = useState([]);
-  const [onlineUsers, setOnlineUsers] = useState([]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const [onlineVisible, setOnlineVisible] = useState(true);
-  const [readVisible, setReadVisible] = useState(true);
-
-  const lastSendTime = useRef(0);
-
-  const displayName = user?.displayName || guestName;
-
-  const rooms = ["ロビー", "ゲーム", "雑談", "相談", "勉強"];
+  const displayName = user?.displayName;
 
   // ログイン
-  const login = async () => {
-    await signInWithPopup(auth, provider);
+  const login = () => signInWithPopup(auth, provider);
+  const logout = () => signOut(auth);
+
+  // ユーザー状態
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => setUser(u));
+    return () => unsub();
+  }, []);
+
+  // チャット取得
+  useEffect(() => {
+    const q = query(collection(db, "messages"), orderBy("createdAt"));
+    const unsub = onSnapshot(q, (snap) => {
+      setMessages(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    });
+    return () => unsub();
+  }, []);
+
+  // 投稿取得（インスタ）
+  useEffect(() => {
+    const q = query(collection(db, "posts"), orderBy("createdAt", "desc"));
+    const unsub = onSnapshot(q, (snap) => {
+      setPosts(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    });
+    return () => unsub();
+  }, []);
+
+  // チャット送信
+  const sendChat = async () => {
+    if (!chatText.trim()) return;
+
+    await addDoc(collection(db, "messages"), {
+      user: displayName,
+      text: chatText,
+      createdAt: Date.now()
+    });
+
+    setChatText("");
   };
 
-  // ゲスト
-  const enterGuest = () => {
-    if (!guestName.trim()) return alert("名前を入力してください");
-    if (guestName.length > 12) return alert("名前が長すぎます");
-
-    localStorage.setItem("guestName", guestName);
-    setUser({ uid: "guest_" + guestName, displayName: guestName });
-  };
-
-  // ログアウト
-  const logout = async () => {
-    if (user) {
-      await deleteDoc(doc(db, "online", user.uid));
-    }
-    await signOut(auth);
-  };
-
-  // 投稿（荒らし対策込み）
+  // 投稿送信
   const sendPost = async () => {
-    const now = Date.now();
-
-    if (now - lastSendTime.current < 1500) {
-      alert("少し待ってください");
-      return;
-    }
-
-    if (!text.trim()) return;
-    if (text.length > 200) return;
-
-    lastSendTime.current = now;
+    if (!postText.trim()) return;
 
     await addDoc(collection(db, "posts"), {
       user: displayName,
-      uid: user.uid,
-      room,
-      content: text,
+      text: postText,
       createdAt: Date.now(),
-      readBy: []
+      likes: []
     });
 
-    setText("");
+    setPostText("");
   };
 
-  // ユーザー管理 & オンライン登録
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (u) => {
-      if (u) {
-        setUser(u);
-
-        await setDoc(doc(db, "online", u.uid), {
-          name: u.displayName,
-          uid: u.uid,
-          room,
-          visible: true
-        });
-      }
-    });
-
-    return () => unsub();
-  }, [room]);
-
-  // 投稿取得
-  useEffect(() => {
-    const q = query(collection(db, "posts"), orderBy("createdAt", "asc"));
-
-    const unsub = onSnapshot(q, (snap) => {
-      const data = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setPosts(data.filter((p) => p.room === room));
-    });
-
-    return () => unsub();
-  }, [room]);
-
-  // オンライン取得
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, "online"), (snap) => {
-      setOnlineUsers(
-        snap.docs
-          .map((d) => d.data())
-          .filter((u) => u.room === room)
-      );
-    });
-
-    return () => unsub();
-  }, [room]);
-
-  // 未ログイン
   if (!user) {
     return (
       <div style={{ padding: 20 }}>
-        <h1>Next Lobby SNS</h1>
-
+        <h1>Next SNS</h1>
         <button onClick={login}>Googleログイン</button>
-
-        <hr />
-
-        <input
-          placeholder="ゲスト名"
-          value={guestName}
-          onChange={(e) => setGuestName(e.target.value)}
-        />
-
-        <button onClick={enterGuest}>ゲスト参加</button>
       </div>
     );
   }
 
   return (
     <div style={{ padding: 20 }}>
-      <h2>ロビー：{room}</h2>
 
-      {/* 設定 */}
-      <button onClick={() => setSettingsOpen(!settingsOpen)}>
-        ⚙ 設定
-      </button>
+      {/* ヘッダー */}
+      <h2>Next SNS</h2>
+      <button onClick={logout}>ログアウト</button>
 
-      {settingsOpen && (
-        <div style={{ border: "1px solid #ccc", padding: 10 }}>
-          <h4>プライバシー設定</h4>
-
-          <label>
-            <input
-              type="checkbox"
-              checked={onlineVisible}
-              onChange={async (e) => {
-                setOnlineVisible(e.target.checked);
-
-                await setDoc(doc(db, "users", user.uid), {
-                  onlineVisible: e.target.checked
-                }, { merge: true });
-
-                await setDoc(doc(db, "online", user.uid), {
-                  name: displayName,
-                  uid: user.uid,
-                  room,
-                  visible: e.target.checked
-                });
-              }}
-            />
-            オンライン表示
-          </label>
-
-          <br />
-
-          <label>
-            <input
-              type="checkbox"
-              checked={readVisible}
-              onChange={async (e) => {
-                setReadVisible(e.target.checked);
-
-                await setDoc(doc(db, "users", user.uid), {
-                  readVisible: e.target.checked
-                }, { merge: true });
-              }}
-            />
-            既読表示
-          </label>
-        </div>
-      )}
-
-      {/* 部屋 */}
-      <select value={room} onChange={(e) => setRoom(e.target.value)}>
-        {rooms.map((r) => (
-          <option key={r}>{r}</option>
-        ))}
-      </select>
-
-      {/* オンライン */}
-      <div>
-        👥 この部屋：{onlineUsers.length}人
+      {/* タブ */}
+      <div style={{ marginTop: 10 }}>
+        <button onClick={() => setTab("chat")}>チャット</button>
+        <button onClick={() => setTab("post")}>投稿</button>
       </div>
-
-      {onlineUsers.map((u, i) => (
-        <div key={i}>🟢 {u.name}</div>
-      ))}
 
       <hr />
 
       {/* チャット */}
-      <div style={{ height: 300, overflow: "auto", border: "1px solid #ccc" }}>
-        {posts.map((p) => (
-          <div key={p.id} style={{ padding: 8 }}>
-            <b>{p.user}</b>
-            <div>{p.content}</div>
+      {tab === "chat" && (
+        <div>
+          <h3>チャット</h3>
 
-            {readVisible && (
-              <small>👀 {p.readBy?.length || 0}人</small>
-            )}
+          <div style={{ height: 200, overflow: "auto", border: "1px solid #ccc" }}>
+            {messages.map(m => (
+              <div key={m.id}>
+                <b>{m.user}</b>: {m.text}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      {/* 入力 */}
-      <input
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="発言"
-      />
+          <input
+            value={chatText}
+            onChange={(e) => setChatText(e.target.value)}
+            placeholder="チャット"
+          />
+          <button onClick={sendChat}>送信</button>
+        </div>
+      )}
 
-      <button onClick={sendPost}>送信</button>
+      {/* 投稿（インスタ風） */}
+      {tab === "post" && (
+        <div>
+          <h3>投稿タイムライン</h3>
 
-      <hr />
+          <input
+            value={postText}
+            onChange={(e) => setPostText(e.target.value)}
+            placeholder="投稿を書く"
+          />
+          <button onClick={sendPost}>投稿</button>
 
-      <button onClick={logout}>退出</button>
+          <hr />
+
+          {posts.map(p => (
+            <div key={p.id} style={{ border: "1px solid #ddd", margin: 10, padding: 10 }}>
+              <b>{p.user}</b>
+              <p>{p.text}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
     </div>
   );
 }
